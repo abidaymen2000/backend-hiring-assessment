@@ -2,47 +2,58 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"time"
 
-	adsdao "github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/dao"
+	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/dao"
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/domain"
+	usersclient "github.mpi-internal.com/leboncoin/backend-hiring-assessment/users/pkg"
+	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/users/pkg/api"
 )
 
-type (
-	// GetAdByIDFunc returns a single ad. It fails with ErrorCodeNotFound when no ad matches the identifier.
-	GetAdByIDFunc func(ctx context.Context, id domain.AdID) (domain.Ad, error)
-
-	getAdByID struct {
-		adDAO adsdao.DAO
-	}
-)
-
-// NewGetAdByIDFunc returns a GetAdByIDFunc backed by the given DAO.
-func NewGetAdByIDFunc(adDAO adsdao.DAO) GetAdByIDFunc {
-	return getAdByID{adDAO: adDAO}.getAdByID
+type AdDetails struct {
+	domain.Ad
+	Username *string
 }
 
-func (uc getAdByID) getAdByID(ctx context.Context, id domain.AdID) (domain.Ad, error) {
-	found, err := uc.adDAO.GetAdByID(ctx, 0)
-	if err != nil {
-		return domain.Ad{}, fmt.Errorf("unable to get ad %s: %w", id, err)
+type GetAdByIDFunc func(ctx context.Context, id domain.AdID) (AdDetails, error)
+
+func NewGetAdByIDFunc(store dao.Store, users usersclient.UserClient) GetAdByIDFunc {
+	var nextWarning atomic.Int64
+	return func(ctx context.Context, id domain.AdID) (AdDetails, error) {
+		ad, err := store.GetAdByID(ctx, id)
+		if err != nil {
+			return AdDetails{}, fmt.Errorf("unable to get ad %s: %w", id, err)
+		}
+
+		result := AdDetails{Ad: ad}
+		user, err := users.GetUserByID(ctx, ad.UserID)
+		if ctx.Err() != nil {
+			return AdDetails{}, ctx.Err()
+		}
+		if errors.Is(err, api.ErrNotFound) {
+			return result, nil
+		}
+		if err == nil && user.UserID == ad.UserID && strings.TrimSpace(user.Nickname) != "" {
+			result.Username = &user.Nickname
+			return result, nil
+		}
+
+		// Limit outage logs on the read path. Raw client errors may include the user URL.
+		now := time.Now().Unix()
+		if next := nextWarning.Load(); now >= next && nextWarning.CompareAndSwap(next, now+60) {
+			reason := "invalid response"
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "timeout"
+			} else if err != nil {
+				reason = "request failed"
+			}
+			slog.Warn("serving ad without username", "reason", reason)
+		}
+		return result, nil
 	}
-
-	return found, nil
 }
-
-// TODO: remove this code
-// func (uc getAdByID) getAdByIDLegacy(ctx context.Context, id model.AdID) (model.Ad, error) {
-// 	ads, err := uc.adDAO.SearchAds(ctx, adsdao.SearchAdsRequest{})
-// 	if err != nil {
-// 		return model.Ad{}, fmt.Errorf("unable to list ads: %w", err)
-// 	}
-//
-// 	for _, ad := range ads {
-// 		if ad.ID == id {
-// 			return ad, nil
-// 		}
-// 	}
-//
-// 	return model.Ad{}, adsdao.ErrNotFound
-// }

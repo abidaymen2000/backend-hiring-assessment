@@ -24,6 +24,17 @@ func newListAdsServer(fn usecase.ListAdsFunc) *httptest.Server {
 func TestHandlerListAds(t *testing.T) {
 	createdAt := time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)
 
+	for _, query := range []string{"title=%00", "title=%ff", "user_id=%00", "user_id=%ff", "min_price_cents=%zz"} {
+		t.Run("invalid filter "+query, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handlerListAds(func(context.Context, usecase.ListAdsRequest) ([]domain.Ad, error) {
+				t.Error("invalid filters reached the usecase")
+				return nil, nil
+			})(w, httptest.NewRequest("GET", "/ads?"+query, nil))
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+
 	t.Run("returns 200 with ads JSON on success", func(t *testing.T) {
 		ads := []domain.Ad{
 			{ID: 1, Title: "bike", Price: 5000, PhotoURL: "https://example.com/bike.jpg", UserID: "user-1", CreatedAt: createdAt},

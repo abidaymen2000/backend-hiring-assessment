@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/common/model"
@@ -19,11 +20,13 @@ func UserIDFromHeader(r *http.Request) model.UserID {
 	return model.UserID(strings.TrimSpace(r.Header.Get("Authorization")))
 }
 
-// RequireAuth rejects requests that do not carry a user ID in the Authorization header and makes the authenticated user available to the handler through the request context.
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// RequireAuth stores a canonical user UUID in the context. The template trusts the caller's identity.
 func RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		userID := UserIDFromHeader(r)
-		if userID == "" {
+		userID := model.UserID(strings.ToLower(UserIDFromHeader(r).String()))
+		if len(r.Header.Values("Authorization")) != 1 || !uuid.MatchString(userID.String()) {
 			rw.WriteHeader(http.StatusUnauthorized)
 
 			return

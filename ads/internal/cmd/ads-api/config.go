@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"time"
 )
@@ -18,13 +19,17 @@ type Config struct {
 }
 
 // Load reads the configuration from the environment.
-func Load() Config {
+func Load() (Config, error) {
+	timeout, err := time.ParseDuration(text("IDENTITY_TIMEOUT", "2s"))
+	if err != nil || timeout <= 0 {
+		return Config{}, errors.New("IDENTITY_TIMEOUT must be a positive duration")
+	}
 	return Config{
 		HTTPAddr:        text("HTTP_ADDR", ":8080"),
 		DatabaseURL:     text("DATABASE_URL", "postgres://ads:ads@localhost:5432/ads?sslmode=disable"),
 		IdentityURL:     text("IDENTITY_URL", "http://localhost:8081"),
-		IdentityTimeout: duration("IDENTITY_TIMEOUT", 2*time.Second),
-	}
+		IdentityTimeout: timeout,
+	}, nil
 }
 
 func text(name, fallback string) string {
@@ -33,13 +38,4 @@ func text(name, fallback string) string {
 	}
 
 	return fallback
-}
-
-func duration(name string, fallback time.Duration) time.Duration {
-	value, err := time.ParseDuration(os.Getenv(name))
-	if err != nil {
-		return fallback
-	}
-
-	return value
 }

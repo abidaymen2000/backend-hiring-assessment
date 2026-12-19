@@ -10,69 +10,73 @@ Please refer to [these instructions](INSTRUCTIONS.md).
 
 # Ads API
 
-A small Go HTTP API around a single domain: *ads* (classified ads).
+See the [OpenAPI contract](ads/internal/cmd/ads-api/specs/openapi.yaml) for payloads, filters and status codes.
 
-The API needs an up-and-running postgres database, which can be launched via the provided Docker Compose file.
+## Run locally
 
-## Requirements
+Docker Compose starts Ads, Users and PostgreSQL 16. Run these commands from the repository root with ports 5432, 8080 and 8081 free.
 
-- Go 1.26 or later
-- Docker with the Compose plugin
-
-## Launching the stack
-
-```bash
-docker compose up -d
-```
-
-This starts PostgreSQL with the schema and seed data already applied, as well as the `ads` api.
-
-## Model
-
-There are 2 entities in this sample:
-- ad (title, price, etc...)
-- user (id and nickname only)
-
-## API
-
-| Method | Path          | Auth | Description                                                                       |
-|--------|---------------|------|-----------------------------------------------------------------------------------|
-| `POST` | `/ads`        | yes | Create an ad                                                                      |
-| `GET` | `/ads/{id}`   | no | Get a single ad                                                                   |
-| `GET` | `/ads`        | no | List ads (filterable by `title`, `user_id`, `min_price_cents`, `max_price_cents`) |
-| `POST` | `/ads/import` | yes | Bulk ad import                                                                    |
-
-```bash
-# Health check
-curl -s -v http://localhost:8080/health
-
-# List ads (with optional filters)
-curl -s 'http://localhost:8080/ads?title=bike&min_price_cents=1000'
-
-# Get a single ad
+```sh
+docker compose up -d --build --wait
+curl -i http://localhost:8080/health
 curl -s http://localhost:8080/ads/1
-
-# Create an ad (requires Authorization header)
-curl -s -X POST http://localhost:8080/ads \
-  -H 'Authorization: 00000000-0000-0000-0000-000000000001' \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"Mountain bike","price_cents":12000,"photo_url":"https://example.com/photos/bike.jpg"}'
+curl -s 'http://localhost:8080/ads?title=bike&min_price_cents=1000'
 ```
 
-## Authentication
+The database image runs the numbered SQL files only on first initialization. The seed contains 100 ads. Ad 1 belongs to `bob`.
 
-To pass authentication information to a call, simply add the `Authorization` header with the user ID in plain text.
+**Upgrade an existing template database** before starting the new API. Pause writes, back up the database and apply only missing migrations, once in order. For a Compose database that already has 001 and 002, run the following with the database service running.
 
-It will be extracted by the service.
-
+```sh
+docker compose exec -T ads-database sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -1 \
+  -f /docker-entrypoint-initdb.d/003_ad_imports.sql \
+  -f /docker-entrypoint-initdb.d/004_manual_publications.sql'
 ```
-Authorization: 00000000-0000-0000-0000-000000000001
+
+## Write examples
+
+The template trusts one hyphenated UUID in `Authorization`. It validates the UUID format and normalizes case, but does not verify the caller's identity. Use this mechanism only in a trusted environment.
+
+```sh
+base=http://localhost:8080
+owner=00000000-0000-0000-0000-000000000001
+ad='{"title":"Bike","price_cents":12000,"photo_url":"https://example.com/bike.jpg"}'
+curl -i -H "Authorization: $owner" -H 'Content-Type: application/json' -d "$ad" "$base/ads"
+
+# Run twice to replay the same ordered IDs.
+curl -i -H "Authorization: $owner" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: bikes-001' -d "{\"ads\":[$ad,$ad]}" "$base/ads/import"
+
+# Use the ID returned by the manual creation (101 on a fresh database).
+curl -i -X DELETE -H "Authorization: $owner" "$base/ads/101"
 ```
+
+Send one UTF-8 JSON object with no unknown fields. Title and photo URL must be nonblank and contain no NUL characters. Prices are required, nonnegative integer euro cents, including zero for free items. Manual bodies are limited to 64 KiB. Imports accept 0–100 items and at most 1 MiB.
+
+## Guarantees and trade-offs
+
+- **Manual creation** allows five successful publications per owner in `(now - 24 hours, now]`. A transaction-scoped PostgreSQL advisory lock serializes each owner's writes across instances. A separate READ COMMITTED query sees the previous commit. The database clock is read after locking. The ad and its publication event commit together. A sixth request returns 429 with `Retry-After` in seconds.
+- **Deletion** checks ownership in one SQL statement. Success returns 204. Missing, already deleted and other owners' ads return 404. Publication events survive deletion. Tracking starts with the migration because older ads have no reliable origin.
+- **Import** writes the entire ordered batch in one transaction, outside the manual quota. Without a key, a retry after a lost response can create another batch. With one `Idempotency-Key` (1–128 visible ASCII characters, no spaces), the owner and key uniquely identify an import. Concurrent retries wait for the first transaction. The same ordered inputs replay the original 201 and IDs, even after deletion. Different content returns 409. A rollback releases the key. Use a new key for each intentional copy. Keys and events have no automatic expiry. Plan retention before scaling, preserving the retry window and all events younger than 24 hours.
+- **Ad detail** makes one synchronous Users lookup through a shared client. Set `IDENTITY_URL` and a positive `IDENTITY_TIMEOUT` (default `2s`, within the 10-second request budget). Missing users, lookup failures and invalid nicknames yield `"username":null`. Lists never query Users. Consider a bounded TTL cache if measurements show frequent repeated lookups and the product accepts stale names.
 
 ## Tests
 
-To launch all the tests:
+Use Go 1.26 or later. The race detector also needs CGO and a compatible C compiler. The example uses the local Compose database.
 
-```shell
-go test ./...
+```sh
+go vet -p 2 ./...
+export TEST_DATABASE_URL='postgres://ads:ads@localhost:5432/ads?sslmode=disable'
+go test -p 2 -count=1 -v ./...
+go test -race -p 2 -count=1 ./...
 ```
+
+Without `TEST_DATABASE_URL`, the `TestPostgres` tests skip. Each test creates and drops its own schema and uses two independent connection pools.
+
+## Proposed price migration (future contract)
+
+Today `{"price_cents":12000}` means €120. Renaming the field and changing its unit in place would break deployed web and mobile clients and could misprice ads by a factor of 100. Agree on the unit, limits and support window with product and both client teams first.
+
+1. Keep integer cents in Go and PostgreSQL. At the HTTP boundary, read the decimal token as `json.Number` and convert its digits to cents with checked integer arithmetic. Format euros from the quotient and remainder on output. Binary floating point can lose cents. Accept `{"price":0}` for free items. Reject negatives, more than two fractional digits and values beyond the agreed limit or signed 64-bit cents. Clients format currency because a JSON number cannot guarantee two displayed decimal places.
+2. Check that existing clients tolerate additive fields. During transition, return both fields in detail and list responses, for example `{"price_cents":1234,"price":12.34}`. Accept either field on creation and import. Reject missing prices or contradictory pairs such as `{"price_cents":1200,"price":12.34}` with 400. Apply the same consistency check to `min_price` and `max_price` in euros alongside the legacy filters, preserving the old zero-as-unbounded rule.
+3. Roll out readers before writers, monitor adoption by app version and announce a deprecation date. Keep both formats available for rollback. Remove the old fields only after supported clients have migrated, using a versioned contract if necessary.

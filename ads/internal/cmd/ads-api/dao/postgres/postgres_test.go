@@ -139,7 +139,7 @@ func TestCreateAd(t *testing.T) {
 	t.Run("returns generated ID on success", func(t *testing.T) {
 		dao, mock := newMockDAO(t)
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
 
 		got, err := dao.CreateAd(ctx, req)
@@ -153,7 +153,7 @@ func TestCreateAd(t *testing.T) {
 		dao, mock := newMockDAO(t)
 		pgErr := &pgconn.PgError{Code: "23503"}
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnError(pgErr)
 
 		_, err := dao.CreateAd(ctx, req)
@@ -167,7 +167,7 @@ func TestCreateAd(t *testing.T) {
 		dao, mock := newMockDAO(t)
 		boom := errors.New("db down")
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnError(boom)
 
 		_, err := dao.CreateAd(ctx, req)
@@ -192,10 +192,10 @@ func TestTransaction(t *testing.T) {
 		dao, mock := newMockDAO(t)
 		mock.ExpectBegin()
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(2)))
 		mock.ExpectCommit()
 
@@ -217,7 +217,7 @@ func TestTransaction(t *testing.T) {
 		dao, mock := newMockDAO(t)
 		mock.ExpectBegin()
 		mock.ExpectQuery("INSERT").
-			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).
+			WithArgs(req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 		mock.ExpectRollback()
 
@@ -277,5 +277,17 @@ func TestTransaction(t *testing.T) {
 
 		require.Error(t, dao.Commit())
 		require.Error(t, dao.Rollback())
+	})
+
+	t.Run("rejects publication and import operations outside a transaction", func(t *testing.T) {
+		dao, _ := newMockDAO(t)
+		_, err := dao.LockPublisher(ctx, req.OwnerID)
+		require.ErrorIs(t, err, errTransactionRequired)
+		_, _, err = dao.PublicationCount(ctx, req.OwnerID, time.Time{})
+		require.ErrorIs(t, err, errTransactionRequired)
+		require.ErrorIs(t, dao.RecordPublication(ctx, req.OwnerID, 1, time.Time{}), errTransactionRequired)
+		_, err = dao.ReserveImport(ctx, req.OwnerID, "key", nil)
+		require.ErrorIs(t, err, errTransactionRequired)
+		require.ErrorIs(t, dao.SaveImportResult(ctx, req.OwnerID, "key", nil), errTransactionRequired)
 	})
 }

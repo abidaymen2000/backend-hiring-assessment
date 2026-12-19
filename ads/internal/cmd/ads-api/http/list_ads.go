@@ -1,10 +1,12 @@
 package http
 
 import (
-	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/domain"
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/usecase"
@@ -36,20 +38,22 @@ func adToListAdsItem(a domain.Ad) listAdsItem {
 
 func handlerListAds(listAds usecase.ListAdsFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-
-		req := usecase.ListAdsRequest{
-			Title: q.Get("title"),
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		title, owner := q.Get("title"), q.Get("user_id")
+		if err != nil || !utf8.ValidString(title) || !utf8.ValidString(owner) ||
+			strings.ContainsRune(title, 0) || strings.ContainsRune(owner, 0) {
+			rw.WriteHeader(http.StatusBadRequest)
+			return
 		}
 
-		if raw := q.Get("user_id"); raw != "" {
-			ownerID := domain.UserID(raw)
-			req.OwnerID = ownerID
+		req := usecase.ListAdsRequest{
+			Title:   title,
+			OwnerID: domain.UserID(strings.ToLower(owner)),
 		}
 
 		if raw := q.Get("min_price_cents"); raw != "" {
 			v, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
+			if err != nil || v < 0 {
 				rw.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -59,7 +63,7 @@ func handlerListAds(listAds usecase.ListAdsFunc) http.HandlerFunc {
 
 		if raw := q.Get("max_price_cents"); raw != "" {
 			v, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
+			if err != nil || v < 0 {
 				rw.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -78,7 +82,6 @@ func handlerListAds(listAds usecase.ListAdsFunc) http.HandlerFunc {
 			items = append(items, adToListAdsItem(a))
 		}
 
-		rw.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(rw).Encode(listAdsResponse{Ads: items})
+		writeJSON(rw, http.StatusOK, listAdsResponse{Ads: items})
 	}
 }

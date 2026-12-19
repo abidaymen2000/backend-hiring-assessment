@@ -15,10 +15,12 @@ import (
 
 const adColumns = `id, title, price_cents, photo_url, user_id::text, created_at`
 
+var errTransactionRequired = errors.New("operation requires a transaction")
+
 // DAO is a PostgreSQL-backed ad store.
 type DAO struct {
 	db *sql.DB
-	// tx is set when the DAO is scoped to a transaction opened by WithTx.
+	// tx is set only on the DAO returned by Begin.
 	tx *sql.Tx
 }
 
@@ -40,7 +42,9 @@ func New(ctx context.Context, dsn string) (*DAO, error) {
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(time.Hour)
 
-	if err := db.PingContext(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 
 		return nil, fmt.Errorf("unable to reach database: %w", err)
@@ -73,7 +77,7 @@ func (d *DAO) Begin(ctx context.Context) (adsdao.Tx, error) {
 		return nil, errors.New("unable to open a nested transaction")
 	}
 
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := d.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("unable to begin transaction: %w", err)
 	}
@@ -113,8 +117,8 @@ func (d *DAO) SearchAds(ctx context.Context, req adsdao.SearchAdsRequest) ([]dom
 		SELECT ` + adColumns + `
 		FROM ads
 		WHERE ($1 = '' OR user_id::text = $1)
-		  AND ($2 = 0 OR price_cents >= $2)
-		  AND ($3 = 0 OR price_cents <= $3)
+		  AND ($2::bigint = 0 OR price_cents >= $2)
+		  AND ($3::bigint = 0 OR price_cents <= $3)
 		  AND ($4 = '' OR title ILIKE '%' || $4 || '%')`
 
 	rows, err := d.runner().QueryContext(ctx, query,
@@ -160,12 +164,12 @@ func (d *DAO) GetAdByID(ctx context.Context, id domain.AdID) (domain.Ad, error) 
 // CreateAd inserts an ad and returns its generated identifier.
 func (d *DAO) CreateAd(ctx context.Context, req adsdao.CreateAdRequest) (domain.AdID, error) {
 	const query = `
-		INSERT INTO ads (title, price_cents, photo_url, user_id)
-		VALUES ($1, $2, $3, $4::uuid)
+		INSERT INTO ads (title, price_cents, photo_url, user_id, created_at)
+		VALUES ($1, $2, $3, $4::uuid, COALESCE($5::timestamptz, now()))
 		RETURNING id`
 
 	var id domain.AdID
-	err := d.runner().QueryRowContext(ctx, query, req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID)).Scan(&id)
+	err := d.runner().QueryRowContext(ctx, query, req.Title, req.PriceCents, req.PhotoURL, string(req.OwnerID), req.CreatedAt).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
@@ -176,6 +180,21 @@ func (d *DAO) CreateAd(ctx context.Context, req adsdao.CreateAdRequest) (domain.
 	}
 
 	return id, nil
+}
+
+func (d *DAO) DeleteAd(ctx context.Context, id domain.AdID, owner domain.UserID) error {
+	result, err := d.runner().ExecContext(ctx, "DELETE FROM ads WHERE id = $1 AND user_id = $2::uuid", int64(id), owner.String())
+	if err != nil {
+		return fmt.Errorf("unable to delete ad: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("unable to count deleted ads: %w", err)
+	}
+	if n == 0 {
+		return adsdao.ErrNotFound
+	}
+	return nil
 }
 
 func scanAd(row *sql.Row) (domain.Ad, error) {

@@ -2,8 +2,8 @@ openapi: "3.0.3"
 
 info:
   title: Ads API
-  description: Classified ads — list, read, and create ads.
-  version: "1.0.0"
+  description: Public ad reads and authenticated creation, import and deletion.
+  version: "1.1.0"
 
 servers:
   - url: http://localhost:8080
@@ -27,7 +27,7 @@ paths:
       parameters:
         - name: title
           in: query
-          description: Case-insensitive substring match on the ad title.
+          description: Case-insensitive substring search. PostgreSQL ILIKE wildcards % and _ are supported.
           schema:
             type: string
           example: bike
@@ -61,10 +61,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ListAdsResponse"
         "400":
-          description: Invalid query parameter (e.g. non-numeric price).
+          description: Malformed query string, invalid text filter or invalid price bound.
+        "500":
+          description: Unexpected server error.
 
     post:
       summary: Create an ad
+      description: Up to five successful manual publications per owner in a rolling 24-hour window. Deleting an ad does not free a slot. The body is limited to 64 KiB.
       operationId: createAd
       tags: [ads]
       security:
@@ -83,36 +86,125 @@ paths:
               schema:
                 $ref: "#/components/schemas/CreateAdResponse"
         "400":
-          description: Malformed or unknown request body field.
+          description: Invalid JSON, unknown field or invalid ad.
         "401":
-          description: Missing Authorization header.
+          description: Missing or invalid owner UUID.
+        "413":
+          description: Request body exceeds 64 KiB.
+        "429":
+          description: Manual publication quota reached.
+          headers:
+            Retry-After:
+              description: Seconds until the oldest counted publication expires, rounded up.
+              schema:
+                type: integer
+                minimum: 1
+        "500":
+          description: Unexpected server error.
+
+  /ads/import:
+    post:
+      summary: Import an ordered batch atomically
+      description: |
+        Imports do not count towards the manual quota. Empty arrays are allowed.
+        Repeating a successful keyed request with the same ordered content returns
+        the original IDs, even if an ad has since been deleted.
+        Keys are stored per owner without automatic expiry. Without a key, retries can create duplicates.
+      operationId: importAds
+      tags: [ads]
+      security:
+        - userID: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: A single opaque key of 1 to 128 visible ASCII characters without spaces.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[!-~]+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ads]
+              properties:
+                ads:
+                  type: array
+                  maxItems: 100
+                  items:
+                    $ref: "#/components/schemas/CreateAdBody"
+      responses:
+        "201":
+          description: Created or replayed. IDs follow the input order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ids]
+                properties:
+                  ids:
+                    type: array
+                    items:
+                      type: integer
+                      format: int64
+        "400":
+          description: Invalid batch, ad or idempotency key.
+        "401":
+          description: Missing or invalid owner UUID.
+        "409":
+          description: This owner already used the key for a different batch.
+        "413":
+          description: More than 100 ads or a body larger than 1 MiB.
         "500":
           description: Unexpected server error.
 
   /ads/{adID}:
+    parameters:
+      - name: adID
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+        example: 1
     get:
       summary: Get an ad by ID
       operationId: getAd
       tags: [ads]
-      parameters:
-        - name: adID
-          in: path
-          required: true
-          schema:
-            type: integer
-            format: int64
-          example: 1
       responses:
         "200":
           description: The requested ad.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Ad"
+                $ref: "#/components/schemas/AdDetails"
         "400":
-          description: adID is not a valid integer.
+          description: A positive int64 ad ID is required.
         "404":
           description: No ad exists with this ID.
+        "500":
+          description: Unexpected server error.
+    delete:
+      summary: Delete an ad owned by the caller
+      operationId: deleteAd
+      tags: [ads]
+      security:
+        - userID: []
+      responses:
+        "204":
+          description: Ad deleted. No response body.
+        "400":
+          description: A positive int64 ad ID is required.
+        "401":
+          description: Missing or invalid owner UUID.
+        "404":
+          description: The ad does not exist or belongs to another owner.
         "500":
           description: Unexpected server error.
 
@@ -122,7 +214,7 @@ components:
       type: apiKey
       in: header
       name: Authorization
-      description: The caller's user ID. No token validation is performed — the value is used as-is as the owner identifier.
+      description: A single hyphenated UUID, case insensitive. The template trusts this identity without verifying a token.
 
   schemas:
     Ad:
@@ -152,6 +244,18 @@ components:
           format: date-time
           example: "2024-01-15T10:00:00Z"
 
+    AdDetails:
+      allOf:
+        - $ref: "#/components/schemas/Ad"
+        - type: object
+          required: [username]
+          properties:
+            username:
+              type: string
+              nullable: true
+              description: Owner nickname, or null when the user is missing or the lookup fails.
+              example: bob
+
     ListAdsResponse:
       type: object
       required: [ads]
@@ -163,18 +267,23 @@ components:
 
     CreateAdBody:
       type: object
+      description: Send UTF-8 JSON. Title and photo URL cannot contain NUL characters.
+      additionalProperties: false
       required: [title, price_cents, photo_url]
       properties:
         title:
           type: string
+          pattern: '\S'
           example: mountain bike
         price_cents:
           type: integer
           format: int64
+          minimum: 0
           description: Price in euro cents.
           example: 15000
         photo_url:
           type: string
+          pattern: '\S'
           example: https://example.com/bike.jpg
 
     CreateAdResponse:
