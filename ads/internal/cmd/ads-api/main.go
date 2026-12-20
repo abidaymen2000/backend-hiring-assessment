@@ -39,7 +39,7 @@ func run() error {
 	}()
 
 	users := api.NewClient(cfg.IdentityURL, cfg.IdentityTimeout)
-	return httpserver.Run(ctx, cfg.HTTPAddr, http.NewRouter(newUsecases(adDAO, users)))
+	return httpserver.Run(ctx, cfg.HTTPAddr, http.NewRouter(newUsecases(adDAO, users), cfg.SwaggerEnabled))
 }
 
 func newUsecases(adDAO dao.DAO, users usersclient.UserClient) http.Usecases {

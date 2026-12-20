@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/specs"
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/ads/internal/cmd/ads-api/usecase"
 	"github.mpi-internal.com/leboncoin/backend-hiring-assessment/common/middleware"
 )
@@ -19,8 +20,11 @@ type Usecases struct {
 }
 
 // NewRouter wires the routes of the API.
-func NewRouter(usecases Usecases) http.Handler {
+func NewRouter(usecases Usecases, swaggerEnabled bool) http.Handler {
 	mux := http.NewServeMux()
+	if swaggerEnabled {
+		specs.Register(mux)
+	}
 
 	mux.Handle("GET /ads", handlerListAds(usecases.ListAds))
 	mux.Handle("GET /ads/{adID}", handlerGetAd(usecases.GetAd))

@@ -90,7 +90,7 @@ func startTestStack(t *testing.T) *testStack {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, store.Close()) })
 		s.stores[i] = store
-		s.handlers[i] = adshttp.NewRouter(newUsecases(store, usersmock.New(t)))
+		s.handlers[i] = adshttp.NewRouter(newUsecases(store, usersmock.New(t)), false)
 	}
 	return s
 }

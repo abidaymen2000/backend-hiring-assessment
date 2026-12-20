@@ -65,7 +65,7 @@ func TestBodyLimitWithoutContentLength(t *testing.T) {
 	r.ContentLength = -1
 	r.Header.Set("Authorization", testOwner)
 	w := httptest.NewRecorder()
-	NewRouter(Usecases{}).ServeHTTP(w, r)
+	NewRouter(Usecases{}, false).ServeHTTP(w, r)
 	require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
 }
 
@@ -114,6 +114,6 @@ func post(t *testing.T, uc Usecases, path, body, owner string, keys ...string) *
 		r.Header.Add("Idempotency-Key", key)
 	}
 	w := httptest.NewRecorder()
-	NewRouter(uc).ServeHTTP(w, r)
+	NewRouter(uc, false).ServeHTTP(w, r)
 	return w
 }

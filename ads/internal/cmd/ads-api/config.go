@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"strconv"
 	"time"
 )
 
@@ -16,6 +17,8 @@ type Config struct {
 	IdentityURL string
 	// IdentityTimeout bounds every call to the identity service.
 	IdentityTimeout time.Duration
+	// SwaggerEnabled exposes the interactive documentation and its OpenAPI spec.
+	SwaggerEnabled bool
 }
 
 // Load reads the configuration from the environment.
@@ -24,11 +27,16 @@ func Load() (Config, error) {
 	if err != nil || timeout <= 0 {
 		return Config{}, errors.New("IDENTITY_TIMEOUT must be a positive duration")
 	}
+	swagger, err := strconv.ParseBool(text("SWAGGER_ENABLED", "false"))
+	if err != nil {
+		return Config{}, errors.New("SWAGGER_ENABLED must be a boolean")
+	}
 	return Config{
 		HTTPAddr:        text("HTTP_ADDR", ":8080"),
 		DatabaseURL:     text("DATABASE_URL", "postgres://ads:ads@localhost:5432/ads?sslmode=disable"),
 		IdentityURL:     text("IDENTITY_URL", "http://localhost:8081"),
 		IdentityTimeout: timeout,
+		SwaggerEnabled:  swagger,
 	}, nil
 }
 

@@ -20,3 +20,15 @@ func TestIdentityTimeout(t *testing.T) {
 		require.Equal(t, want, cfg.IdentityTimeout)
 	}
 }
+
+func TestSwaggerEnabled(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "true": true, "false": false} {
+		t.Setenv("SWAGGER_ENABLED", value)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, want, cfg.SwaggerEnabled)
+	}
+	t.Setenv("SWAGGER_ENABLED", "invalid")
+	_, err := Load()
+	require.ErrorContains(t, err, "SWAGGER_ENABLED")
+}

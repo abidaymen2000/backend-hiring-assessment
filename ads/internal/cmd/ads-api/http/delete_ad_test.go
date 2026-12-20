@@ -40,7 +40,7 @@ func TestDeleteAd(t *testing.T) {
 				store.On("DeleteAd", testify.Anything, domain.AdID(42), domain.UserID(testOwner)).Return(tt.daoErr).Once()
 			}
 			w := httptest.NewRecorder()
-			NewRouter(Usecases{DeleteAd: usecase.NewDeleteAdFunc(store)}).ServeHTTP(w, req)
+			NewRouter(Usecases{DeleteAd: usecase.NewDeleteAdFunc(store)}, false).ServeHTTP(w, req)
 			assert.Equal(t, tt.status, w.Code)
 			assert.Empty(t, w.Body.String())
 		})

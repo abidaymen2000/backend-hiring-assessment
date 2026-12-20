@@ -5,6 +5,8 @@ services:
       dockerfile: ads/internal/cmd/ads-api/Dockerfile
     environment:
       HTTP_ADDR: ":8080"
+      SWAGGER_ENABLED: "${SWAGGER_ENABLED:-true}"
+      GOMAXPROCS: "2"
       IDENTITY_URL: "http://users-api:8081"
       DATABASE_URL: postgres://ads:ads@ads-database:5432/ads?sslmode=disable
     ports:
@@ -40,6 +42,7 @@ services:
       dockerfile: users/internal/cmd/users-api/Dockerfile
     environment:
       HTTP_ADDR: ":8081"
+      GOMAXPROCS: "2"
     ports:
       - "8081:8081"
     healthcheck:

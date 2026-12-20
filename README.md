@@ -12,16 +12,28 @@ Please refer to [these instructions](INSTRUCTIONS.md).
 
 See the [OpenAPI contract](ads/internal/cmd/ads-api/specs/openapi.yaml) for payloads, filters and status codes.
 
-## Run locally
+## Interactive API documentation
 
-Docker Compose starts Ads, Users and PostgreSQL 16. Run these commands from the repository root with ports 5432, 8080 and 8081 free.
+From the repository root, start Ads, Users and PostgreSQL 16 with ports 8080, 8081 and 5432 available.
 
 ```sh
 docker compose up -d --build --wait
-curl -i http://localhost:8080/health
-curl -s http://localhost:8080/ads/1
-curl -s 'http://localhost:8080/ads?title=bike&min_price_cents=1000'
 ```
+
+Open [Swagger UI](http://localhost:8080/swagger/) and select **Try it out** then **Execute**. The API serves the [OpenAPI contract](http://localhost:8080/openapi.yaml) and UI assets locally.
+
+For writes, click **Authorize** and paste the UUID alone, without `Bearer`. Reloading the page clears it.
+
+| Seed user | Authorization |
+| --- | --- |
+| alice | `00000000-0000-0000-0000-000000000001` |
+| bob | `00000000-0000-0000-0000-000000000002` |
+
+Create an ad before testing deletion. For imports, run the example twice with `Idempotency-Key` set to `import-demo-001` to replay the same IDs.
+
+Compose enables Swagger by default. Set `SWAGGER_ENABLED=false` in your shell and run `docker compose up -d --wait` to hide both the UI and the contract. Set it to `true` and rerun the command to enable them. Outside Compose, documentation is disabled by default.
+
+## Database setup
 
 The database image runs the numbered SQL files only on first initialization. The seed contains 100 ads. Ad 1 belongs to `bob`.
 

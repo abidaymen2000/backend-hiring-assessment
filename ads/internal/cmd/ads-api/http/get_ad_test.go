@@ -62,7 +62,7 @@ func TestHandlerGetAd(t *testing.T) {
 	for _, id := range []string{"not-a-number", "0", "-1", "9223372036854775808"} {
 		t.Run("invalid ID "+id, func(t *testing.T) {
 			resp := httptest.NewRecorder()
-			NewRouter(Usecases{}).ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/ads/"+id, nil))
+			NewRouter(Usecases{}, false).ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/ads/"+id, nil))
 			assert.Equal(t, http.StatusBadRequest, resp.Code)
 		})
 	}
